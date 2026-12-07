@@ -8,6 +8,7 @@ import { agentName } from "./agent-kind";
 import { NEW_CONVERSATION, pickEffort, pickLauncher, pickModel } from "./assistant-chat";
 import { assistantPick, assistantPillView, assistantSetup, type AssistantChat } from "./assistant-models";
 import { assistantPanel, assistantPickOf } from "./assistant-panel";
+import { panelSections } from "./model-panel";
 import type { LauncherModels } from "./launcher-models";
 import type { AssistantLaunchers, ModelList } from "./session-models";
 import type { Session } from "./types";
@@ -78,6 +79,37 @@ describe("the setup a Persona chat's next message runs on", () => {
 });
 
 describe("the panel's providers", () => {
+  it("keeps an unlisted current Claude ID editable without switching to a gateway's display-name alias", () => {
+    const model = "vendor/model-x[1m]";
+    const list: LauncherModels = { agent: "claude", models: [{ id: "gateway-alias", name: model, efforts: ALL }] };
+    const panel = assistantPanel({ provider: "claude", model, effort: "high", source: "own" }, info, () => ({ list }), { typed: true });
+    const rows = panelSections({ ...panel, view: { kind: "all" }, query: "", favorites: [], recent: [], overrides: {} }).flatMap((s) => s.rows);
+    const current = rows.filter((r) => r.current);
+    expect(current).toHaveLength(1);
+    expect(current[0]).toMatchObject({ model: { id: model, efforts: ALL }, setup: { provider: "claude", model, effort: "high" } });
+    expect(current[0].model.custom).toBeUndefined();
+    expect(panel.providers[0].models!.map((m) => m.id)).toEqual([model, "gateway-alias"]);
+  });
+
+  it("preserves a listed model's explicit lack of efforts, including remembered typed IDs", () => {
+    for (const custom of [false, true]) {
+      const list: LauncherModels = { agent: "claude", models: [{ id: "vendor/model-x", name: "Model X", efforts: [], custom }] };
+      const { providers } = assistantPanel({ provider: "claude", model: "vendor/model-x", source: "own" }, info, () => ({ list }), { typed: true });
+      expect(providers[0].models).toHaveLength(1);
+      expect(providers[0].models![0].efforts).toEqual([]);
+    }
+  });
+
+  it("does not invent current-model capabilities before loading, without typed IDs, or for locked launchers", () => {
+    const setup = { provider: "claude", model: "vendor/model-x[1m]", source: "own" as const };
+    expect(assistantPanel(setup, info, () => ({}), { typed: true }).providers[0].models).toBeNull();
+    expect(assistantPanel(setup, info, listOf).providers[0].models!.some((m) => m.id === setup.model)).toBe(false);
+    expect(assistantPanel({ ...setup, provider: "relay" }, info, listOf, { typed: true }).providers.find((p) => p.id === "relay")!.models!.map((m) => m.id)).toEqual(["default"]);
+    expect(assistantPanel({ ...setup, model: "invalid model" }, info, listOf, { typed: true }).providers[0].models!.some((m) => m.id === "invalid model")).toBe(false);
+    const codex = assistantPanel({ ...setup, provider: "codex" }, info, () => ({ list: { agent: "codex", models: [] } }), { typed: true, engine: "codex" });
+    expect(codex.providers.find((p) => p.id === "codex")!.models).toEqual([{ id: setup.model, name: "model-x[1m]", efforts: [] }]);
+  });
+
   it("what can run Persona chats, each with its list; what can't, off with the hub's reason (not hidden)", () => {
     const { providers, state } = assistantPanel(assistantSetup(chat({ isMain: true }), info), info, listOf, { typed: true });
     expect(providers.map((p) => [p.id, p.name, p.engine, p.unavailable ?? ""])).toEqual([

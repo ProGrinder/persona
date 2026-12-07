@@ -14,6 +14,7 @@ import type { AssistantSetup } from "./assistant-models";
 import { ALL_EFFORTS, defaultModel, modelName, typedModelOffered, type AgentModel, type LauncherModels } from "./launcher-models";
 import { validModelId } from "./model-id";
 import { cleanSetup, type PanelConfig, type PanelModel, type PanelProvider, type PanelState } from "./model-panel";
+import { isCurrentModel } from "./model-switch";
 import { providerTitle } from "./provider-names";
 import { currentModelRow, modelLabel, type AssistantLaunchers, type ModelList } from "./session-models";
 import type { ModelPick } from "./types";
@@ -88,6 +89,10 @@ export function assistantPanel(setup: AssistantSetup, info: AssistantLaunchers |
   const own = providers.find((p) => p.id === setup.provider);
   const row = own?.models ? currentModelRow(listOf(setup.provider).list?.models ?? [], setup.model) : undefined;
   const model = row?.id ?? setup.model ?? launchers.find((l) => l.name === setup.provider)?.model;
+  // 网关返回的当前 ID 可能不在目录里；保留原 ID，让当前模型仍能调整思考档位。
+  if (model && own?.models && own.typable && !own.unavailable && validModelId(model) && !own.models.some((m) => isCurrentModel(m, model))) {
+    own.models = [{ id: model, name: modelLabel(model), efforts: own.engine === "claude" ? ALL_EFFORTS : [] }, ...own.models];
+  }
   if (o.fast && model && own?.models) own.models = own.models.map((m) => (m.id === model ? { ...m, fast: true } : m));
   const state: PanelState = {
     current: model ? cleanSetup({ provider: setup.provider, model, effort: setup.effort, fast: o.fast && o.fastOn }) : null,

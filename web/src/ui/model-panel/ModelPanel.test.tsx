@@ -8,6 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PanelProvider, PanelState } from "../../lib/model-panel";
 import type { LauncherQuotaAnswer } from "../../lib/quota";
+import { assistantPanel } from "../../lib/assistant-panel";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -205,6 +206,29 @@ describe("the model panel", () => {
     expect(rows().filter((r) => r !== opus).every((r) => r.getAttribute("aria-disabled") === "true")).toBe(true);
     key(opus, "Enter");
     await flush();
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it("an unlisted chat model exposes its current effort and applies another level from its flyout", async () => {
+    const model = "vendor/model-x[1m]";
+    const panel = assistantPanel(
+      { provider: "claude", model, effort: "high", source: "own" },
+      { launchers: [{ name: "claude", source: "builtin" }], unavailable: [] },
+      () => ({ list: { agent: "claude", models: [{ id: "gateway-alias", name: model, efforts: EFFORTS }] } }),
+      { typed: true },
+    );
+    const { onApplyCurrent, onPick } = await open({ ...panel, onApplyCurrent: async () => true });
+    const current = rows().find((r) => r.hasAttribute("data-current"))!;
+    expect(current).toBeDefined();
+    key(current, "ArrowLeft");
+    await flush();
+    const slider = flyout()!.querySelector<HTMLElement>('[role="slider"]')!;
+    expect(slider).not.toBeNull();
+    expect(slider.getAttribute("aria-valuenow")).toBe("2");
+    expect(onApplyCurrent).not.toHaveBeenCalled();
+    key(slider, "End");
+    await flush();
+    expect(onApplyCurrent).toHaveBeenCalledWith({ effort: "max" });
     expect(onPick).not.toHaveBeenCalled();
   });
 

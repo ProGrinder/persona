@@ -39,6 +39,7 @@ const claudeList = { agent: "claude", models: [
   { id: "default", name: "Default (recommended)", default: true, resolved: "claude-opus-5-5", efforts: ALL },
   { id: "opus", name: "Opus 5.5", resolved: "claude-opus-5-5", efforts: ALL },
   { id: "haiku", name: "Haiku 5.5", resolved: "claude-haiku-5-5", efforts: ["low", "high"] },
+  { id: "gateway-alias", name: "vendor/model-x[1m]", efforts: ALL },
 ] };
 let machine = 0;
 let host: HTMLDivElement;
@@ -99,6 +100,18 @@ const strip = () => document.querySelector<HTMLElement>("[data-pick-strip]");
 const sent = (method: string) => calls.filter((c) => c.method === method && c.url.includes("/assistant/conversations/c1/model")).map((c) => c.body ?? null);
 
 describe("a Persona chat's pill on a hub that keeps picks", () => {
+  it("opens an unlisted current model without a write and changes only its effort using the original ID", async () => {
+    const model = "vendor/model-x[1m]";
+    getState().assistant!.main = "other";
+    await show(chat({ model }));
+    await open();
+    expect(panel.props!.providers.find((p) => p.id === "claude")!.models!.find((m) => m.id === model)?.efforts).toEqual(ALL);
+    expect(panel.props!.state.current).toEqual({ provider: "claude", model, effort: "high" });
+    expect(calls.every((c) => c.method === "GET")).toBe(true);
+    expect(await act(() => panel.props!.onApplyCurrent!({ effort: "max" }))).toBe(true);
+    expect(sent("PUT")).toEqual([{ launcher: "claude", model, effort: "max", machine_id: mid() }]);
+  });
+
   it("shows what the main chat runs, opens the panel with its providers and says it follows the default", async () => {
     await show(chat());
     expect(pill().textContent).toContain("Opus 5.5");
