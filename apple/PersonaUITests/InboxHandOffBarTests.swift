@@ -328,10 +328,14 @@ extension XCTestCase {
     }
 
     @MainActor func openInboxDrawer(_ app: XCUIApplication, timeout: TimeInterval = 5,
+                                    stage: (String) -> Void = { _ in },
                                     file: StaticString = #filePath, line: UInt = #line) {
+        stage("target-check")
         let target = app.buttons["handoff-target"]
         XCTAssertTrue(target.exists && target.isEnabled && target.isHittable, "stage=target \(inboxControls(app))", file: file, line: line)
+        stage("tap-target")
         target.tap()
+        stage("wait-drawer")
         XCTAssertTrue(app.buttons["handoff-more"].waitForExistence(timeout: timeout), "stage=drawer \(inboxControls(app))", file: file, line: line)
     }
 

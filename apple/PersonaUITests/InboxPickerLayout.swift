@@ -4,14 +4,22 @@ import UIKit
 import XCTest
 
 extension InboxHandOffPickerTests {
-    @MainActor func testDrawerBoundsAndBothPreviewOrders() throws {
+    @MainActor func testDrawerBoundsAndBothPreviewOrdersLight() throws {
+        try checkAppearance(.light)
+    }
+
+    @MainActor func testDrawerBoundsAndBothPreviewOrdersDark() throws {
+        try checkAppearance(.dark)
+    }
+
+    @MainActor private func checkAppearance(_ appearance: XCUIDevice.Appearance) throws {
         continueAfterFailure = false
         let env = ProcessInfo.processInfo.environment
         guard let url = env["PERSONA_INBOX_DESTINATIONS"], let hub = URL(string: url),
               hub.scheme == "http", hub.host == "127.0.0.1", hub.port != nil else {
             throw XCTSkip("Requires the dedicated inbox destinations fixture")
         }
-        withInboxLooks { app, look in
+        withInboxLooks(only: appearance) { app, look in
             checkLayout(app, url: url, look: look)
         }
     }
@@ -23,12 +31,16 @@ extension InboxHandOffPickerTests {
         app.launchArguments += ["-pairURL", pair, "-tab", "mail", "-inbox.kind", "", "-inbox.source", "",
                                 "-openInboxItem", "lark:oc_demo1:100"]
         app.launchPinned()
+        picker.stage("launched")
         acceptIconAlert()
+        picker.stage("target")
         let target = app.buttons["handoff-target"]
         XCTAssertTrue(target.waitForExistence(timeout: 20))
+        picker.stage("capture-bar")
         captureInboxLook(app, look: look, name: "bar")
         picker.stage("drawer")
-        openInboxDrawer(app)
+        openInboxDrawer(app, stage: { picker.stage($0) })
+        picker.stage("drawer-open")
         let more = app.buttons["handoff-more"].firstMatch
         let back = app.buttons["handoff-back"].firstMatch
         let chats = app.buttons["对话"].firstMatch
@@ -36,10 +48,15 @@ extension InboxHandOffPickerTests {
         let screen = app.frame
 
         func checkDrawer() {
+            picker.stage("more-ready")
             XCTAssertTrue(more.waitForExistence(timeout: 5))
+            // Loading can finish before the presentation animation. Share the existing readiness budget.
+            let deadline = ProcessInfo.processInfo.systemUptime + 10
             XCTAssertTrue(more.wait(for: \.isEnabled, toEqual: true, timeout: 10))
-            XCTAssertTrue(more.isHittable)
+            picker.stage("hit-test")
+            XCTAssertTrue(more.wait(for: \.isHittable, toEqual: true, timeout: max(0, deadline - ProcessInfo.processInfo.systemUptime)))
             XCTAssertTrue(chats.isHittable && agents.isHittable)
+            picker.stage("frames")
             let tabs = chats.frame, footer = more.frame
             print("Inbox layout screen=\(screen) tabs=\(tabs) more=\(footer)")
             // Measure the controls, since SwiftUI does not expose the detent itself to XCTest.
@@ -54,6 +71,8 @@ extension InboxHandOffPickerTests {
             let names = group.first
             let first = picker.preview(group.prefix + names[0])
             XCTAssertTrue(first.waitForExistence(timeout: 10))
+            checkDrawer()
+            picker.stage("capture-preview")
             captureInboxLook(app, look: look, name: group.rawValue)
             picker.stage("read-preview")
             var order = picker.order(group, more: false)
@@ -78,15 +97,13 @@ extension InboxHandOffPickerTests {
             picker.stage("returned")
         }
 
+        picker.stage("tabs")
         XCTAssertTrue(chats.waitForExistence(timeout: 5))
-        chats.tap()
-        checkDrawer()
+        if !chats.isSelected { chats.tap() }
+        preview(.chats)
+        picker.stage("switch-agents")
         agents.tap()
         XCTAssertTrue(app.buttons["handoff-new-agent"].waitForExistence(timeout: 5))
-        checkDrawer()
-        chats.tap()
-        preview(.chats)
-        agents.tap()
         preview(.agents)
         picker.stage("done")
     }
@@ -94,21 +111,24 @@ extension InboxHandOffPickerTests {
 extension XCTestCase {
     /// Launch with the app's own window override. A changed device setting alone does not prove
     /// an already presented sheet has redrawn. Only repeat read-only UI steps, never a send.
-    @MainActor func withInboxLooks(_ inspect: (XCUIApplication, String?) -> Void) {
-        guard ProcessInfo.processInfo.environment["INBOX_PICKER_LOOKS"] == "1" else {
+    @MainActor func withInboxLooks(only requested: XCUIDevice.Appearance? = nil,
+                                   _ inspect: (XCUIApplication, String?) -> Void) {
+        let capture = ProcessInfo.processInfo.environment["INBOX_PICKER_LOOKS"] == "1"
+        guard capture || requested != nil else {
             inspect(XCUIApplication(), nil)
             return
         }
         let device = XCUIDevice.shared
         let original = device.appearance
         defer { device.appearance = original }
-        for appearance in [XCUIDevice.Appearance.light, .dark] {
-            device.appearance = appearance
+        let appearances = requested.map { [$0] } ?? [.light, .dark]
+        for appearance in appearances {
+            if device.appearance != appearance { device.appearance = appearance }
             let look = appearance == .dark ? "dark" : "light"
             let app = XCUIApplication()
             app.launchArguments += ["-ui.scheme", look, "-showSameIcon", "YES"]
-            inspect(app, look)
-            app.terminate()
+            defer { app.terminate() }
+            inspect(app, capture ? look : nil)
         }
     }
 
