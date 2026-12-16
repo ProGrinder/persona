@@ -47,13 +47,12 @@ final class InboxHandOffBarTests: XCTestCase {
         let target = app.buttons["handoff-target"]
         XCTAssertTrue(target.waitForExistence(timeout: 20), "no target capsule:\n\(app.debugDescription)")
         if target.value as? String != "主对话" {
-            target.tap()
-            app.buttons["主对话"].firstMatch.tap()
+            openInboxDrawer(app)
+            inboxChoice(app, "handoff-main", "主对话").tap()
         }
-        target.tap()
-        let newChat = app.buttons["新对话"].firstMatch
-        XCTAssertTrue(newChat.waitForExistence(timeout: 3), "no drawer:\n\(app.debugDescription)")
-        XCTAssertTrue(app.buttons["主对话"].firstMatch.exists, "the drawer has no main chat")
+        openInboxDrawer(app, timeout: 3)
+        let newChat = inboxChoice(app, "handoff-new", "新对话")
+        XCTAssertTrue(inboxChoice(app, "handoff-main", "主对话").isSelected)
         sleep(1)
         shot(app, "target-menu")
         newChat.tap()
@@ -64,8 +63,8 @@ final class InboxHandOffBarTests: XCTestCase {
         let again = app.buttons["handoff-target"]
         XCTAssertTrue(again.waitForExistence(timeout: 20))
         XCTAssertEqual(again.value as? String, "新对话", "the target was not remembered")
-        again.tap()
-        app.buttons["主对话"].firstMatch.tap()
+        openInboxDrawer(app)
+        inboxChoice(app, "handoff-main", "主对话").tap()
         XCTAssertEqual(again.value as? String, "主对话")
     }
 
@@ -77,7 +76,7 @@ final class InboxHandOffBarTests: XCTestCase {
         let before = handedOff(hub)
         field.tap()
         field.typeText("Keep this draft")
-        app.buttons["handoff-target"].tap()
+        openInboxDrawer(app)
         let tab = app.buttons["Agent"].firstMatch
         XCTAssertTrue(tab.waitForExistence(timeout: 5))
         tab.tap()
@@ -93,13 +92,13 @@ final class InboxHandOffBarTests: XCTestCase {
         app.buttons["handoff-back"].tap()
         XCTAssertTrue(app.buttons["handoff-new-agent"].waitForExistence(timeout: 5))
         app.buttons["对话"].firstMatch.tap()
-        app.buttons["新对话"].firstMatch.tap()
+        inboxChoice(app, "handoff-new", "新对话").tap()
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         XCTAssertEqual(field.value as? String, "Keep this draft")
         XCTAssertFalse(app.buttons["toast-secondary"].exists)
         XCTAssertEqual(handedOff(hub), before)
-        app.buttons["handoff-target"].tap()
-        app.buttons["主对话"].firstMatch.tap()
+        openInboxDrawer(app)
+        inboxChoice(app, "handoff-main", "主对话").tap()
     }
 
     /// Per source (#2121; needs MOCK_EVENT_MUTES=1 too): an item handed to New Chat makes New Chat the next pick for
@@ -110,8 +109,8 @@ final class InboxHandOffBarTests: XCTestCase {
         var app = open(hub, item: "mail:a1:ci:77")
         var target = app.buttons["handoff-target"]
         XCTAssertTrue(target.waitForExistence(timeout: 20), "no target capsule:\n\(app.debugDescription)")
-        target.tap()
-        app.buttons["新对话"].firstMatch.tap()
+        openInboxDrawer(app)
+        inboxChoice(app, "handoff-new", "新对话").tap()
         app.buttons["handoff-chip-summarize"].tap()
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "已交给新对话")).firstMatch
             .waitForExistence(timeout: 15), "the hand-off did not go:\n\(app.debugDescription)")
@@ -126,8 +125,8 @@ final class InboxHandOffBarTests: XCTestCase {
         target = app.buttons["handoff-target"]
         XCTAssertTrue(target.waitForExistence(timeout: 20))
         XCTAssertFalse((target.value as? String ?? "").contains("上次"), "another source's target came along")
-        target.tap()
-        app.buttons["主对话"].firstMatch.tap()
+        openInboxDrawer(app)
+        inboxChoice(app, "handoff-main", "主对话").tap()
 
         app.terminate()
         app = open(hub, item: "mail:a1:notice:110") // the same sender
@@ -136,7 +135,7 @@ final class InboxHandOffBarTests: XCTestCase {
         let value = (target.value as? String) ?? ""
         XCTAssertTrue(value.contains("新对话") && value.contains("上次"), "the sender's last target was not preselected: \(value)")
         shot(app, "source-last-time")
-        target.tap()
+        openInboxDrawer(app)
         sleep(1)
         shot(app, "source-menu")
     }
@@ -152,7 +151,7 @@ final class InboxHandOffBarTests: XCTestCase {
         field.tap()
         field.typeText("先看看这个人之前说过什么")
         let target = app.buttons["handoff-target"]
-        target.tap()
+        openInboxDrawer(app)
         let tab = app.buttons["Agent"].firstMatch
         XCTAssertTrue(tab.waitForExistence(timeout: 5))
         tab.tap()
@@ -193,7 +192,7 @@ final class InboxHandOffBarTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 20), "no field:\n\(app.debugDescription)")
         field.tap()
         field.typeText(ask)
-        app.buttons["handoff-target"].tap()
+        openInboxDrawer(app)
         let tab = app.buttons["Agent"].firstMatch
         XCTAssertTrue(tab.waitForExistence(timeout: 5))
         tab.tap()
@@ -307,5 +306,32 @@ final class InboxHandOffBarTests: XCTestCase {
         }.resume()
         wait(for: [done], timeout: 10)
         return count
+    }
+}
+
+extension XCTestCase {
+    @MainActor func inboxControls(_ app: XCUIApplication) -> String {
+        let target = app.buttons["handoff-target"]
+        let visible = target.exists
+        return "Inbox controls target=\(visible) enabled=\(visible && target.isEnabled) hittable=\(visible && target.isHittable)"
+            + " more=\(app.buttons["handoff-more"].exists) main=\(app.buttons["handoff-main"].exists)"
+            + " new=\(app.buttons["handoff-new"].exists) keyboard=\(app.keyboards.firstMatch.exists)"
+    }
+
+    @MainActor func openInboxDrawer(_ app: XCUIApplication, timeout: TimeInterval = 5,
+                                    file: StaticString = #filePath, line: UInt = #line) {
+        let target = app.buttons["handoff-target"]
+        XCTAssertTrue(target.exists && target.isEnabled && target.isHittable, "stage=target \(inboxControls(app))", file: file, line: line)
+        target.tap()
+        XCTAssertTrue(app.buttons["handoff-more"].waitForExistence(timeout: timeout), "stage=drawer \(inboxControls(app))", file: file, line: line)
+    }
+
+    /// CheckRow can include the selection state in its spoken label.
+    @MainActor func inboxChoice(_ app: XCUIApplication, _ id: String, _ title: String,
+                                file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let row = app.buttons[id]
+        XCTAssertTrue(row.exists && row.isEnabled && row.isHittable, "stage=row \(inboxControls(app))", file: file, line: line)
+        XCTAssertTrue(row.label.contains(title), "stage=label \(inboxControls(app))", file: file, line: line)
+        return row
     }
 }

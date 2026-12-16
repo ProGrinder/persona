@@ -12,50 +12,59 @@ final class InboxHandOffSheetTests: XCTestCase {
 
     @MainActor func testTheSheetStartsWhereTheSenderWentLastTime() throws {
         let hub = try mockHub()
-        var app = open(hub, item: "mail:a1:ci:77")
+        let app = XCUIApplication()
+        open(app, hub, item: "mail:a1:ci:77")
         let target = app.buttons["handoff-target"]
-        XCTAssertTrue(target.waitForExistence(timeout: 20))
-        target.tap()
-        let newChat = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "新对话")).firstMatch
-        XCTAssertTrue(newChat.waitForExistence(timeout: 20), "no sheet:\n\(app.debugDescription)")
+        XCTAssertTrue(target.waitForExistence(timeout: 20), inboxControls(app))
+        openInboxDrawer(app, timeout: 20)
+        let newChat = inboxChoice(app, "handoff-new", "新对话")
         XCTAssertFalse(lastTime(app).exists, "Last time before anything went from this sender")
         newChat.tap()
+        XCTAssertTrue(app.buttons["handoff-more"].waitForNonExistence(timeout: 5), inboxControls(app))
+        XCTAssertEqual(target.value as? String, "新对话", inboxControls(app))
         app.buttons["发送"].tap()
-        XCTAssertTrue(app.buttons["发送"].waitForNonExistence(timeout: 15), "the sheet did not send:\n\(app.debugDescription)")
+        XCTAssertTrue(app.buttons["发送"].waitForNonExistence(timeout: 15), inboxControls(app))
         app.terminate()
 
-        app = open(hub, item: "mail:a1:notice:110")
+        withInboxLooks { app, look in
+            checkRestored(app, hub: hub, look: look)
+        }
+    }
+
+    @MainActor private func checkRestored(_ app: XCUIApplication, hub: String, look: String?) {
+        open(app, hub, item: "mail:a1:notice:110")
         let again = app.buttons["handoff-target"]
-        XCTAssertTrue(again.waitForExistence(timeout: 20))
+        XCTAssertTrue(again.waitForExistence(timeout: 20), inboxControls(app))
         let restored = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "上次"), object: again)
-        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
-        again.tap()
-        XCTAssertTrue(app.buttons["新对话"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed, inboxControls(app))
+        openInboxDrawer(app)
+        let selected = inboxChoice(app, "handoff-new", "新对话")
         shot(app, "sheet-last-time")
-        #if os(iOS)
-        captureInboxLooks(app, name: "sheet-picker")
-        #endif
-        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS %@", "新对话")).firstMatch.isSelected,
-                      "New Chat is not the chosen target:\n\(app.debugDescription)")
+        captureInboxLook(app, look: look, name: "sheet-picker")
+        XCTAssertTrue(selected.isSelected, inboxControls(app))
     }
 
     @MainActor func testChoosingInTheSheetLeavesTheInstructionsUnsent() throws {
         let hub = try mockHub()
-        let app = open(hub, item: "mail:a1:ci:77")
+        withInboxLooks { app, look in
+            checkDraft(app, hub: hub, look: look)
+        }
+    }
+
+    @MainActor private func checkDraft(_ app: XCUIApplication, hub: String, look: String?) {
+        open(app, hub, item: "mail:a1:ci:77")
         let field = app.descendants(matching: .any)["handoff-instruction"].firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 20))
-        #if os(iOS)
-        captureInboxLooks(app, name: "sheet")
-        #endif
+        XCTAssertTrue(field.waitForExistence(timeout: 20), inboxControls(app))
+        captureInboxLook(app, look: look, name: "sheet")
         field.tap()
         field.typeText("Keep my instructions")
-        app.buttons["handoff-target"].tap()
-        let main = app.buttons["主对话"].firstMatch
-        XCTAssertTrue(main.waitForExistence(timeout: 5))
-        main.tap()
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        XCTAssertTrue((field.value as? String)?.contains("Keep my instructions") == true)
-        XCTAssertTrue(app.buttons["发送"].exists)
+        openInboxDrawer(app)
+        inboxChoice(app, "handoff-main", "主对话").tap()
+        XCTAssertTrue(app.buttons["handoff-more"].waitForNonExistence(timeout: 5), inboxControls(app))
+        XCTAssertEqual(app.buttons["handoff-target"].value as? String, "主对话", inboxControls(app))
+        XCTAssertTrue(field.waitForExistence(timeout: 5), inboxControls(app))
+        XCTAssertTrue((field.value as? String)?.contains("Keep my instructions") == true, inboxControls(app))
+        XCTAssertTrue(app.buttons["发送"].exists, inboxControls(app))
     }
 
     // MARK: - Helpers
@@ -65,14 +74,12 @@ final class InboxHandOffSheetTests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "上次")).firstMatch
     }
 
-    @MainActor private func open(_ hub: String, item: String) -> XCUIApplication {
-        let app = XCUIApplication()
+    @MainActor private func open(_ app: XCUIApplication, _ hub: String, item: String) {
         let pair = "persona://pair?url=" + hub.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
-        app.launchArguments = ["-pairURL", pair, "-tab", "mail", "-inbox.kind", "", "-inbox.source", "",
-                               "-openInboxItem", item, "-showInboxAction", "handoff"]
+        app.launchArguments += ["-pairURL", pair, "-tab", "mail", "-inbox.kind", "", "-inbox.source", "",
+                                "-openInboxItem", item, "-showInboxAction", "handoff"]
         app.launchPinned()
         acceptIconAlert()
-        return app
     }
 
     private func mockHub() throws -> String {

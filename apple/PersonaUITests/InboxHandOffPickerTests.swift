@@ -51,7 +51,7 @@ final class InboxHandOffPickerTests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 20))
         field.tap()
         field.typeText("Keep this")
-        target.tap()
+        openInboxDrawer(app)
         XCTAssertTrue(row("Topic 7").waitForExistence(timeout: 10))
         XCTAssertLessThan(row("Topic 7").frame.minY, row("Topic 6").frame.minY)
         capture("pinned-chats")
@@ -84,7 +84,7 @@ final class InboxHandOffPickerTests: XCTestCase {
         XCTAssertEqual(target.value as? String, "Worker 13")
         XCTAssertEqual(field.value as? String, "Keep this")
 
-        target.tap()
+        openInboxDrawer(app)
         let chats = app.buttons["对话"].firstMatch
         XCTAssertTrue(chats.waitForExistence(timeout: 5))
         chats.tap()

@@ -23,6 +23,8 @@ struct InboxTargetLabel: View {
         .background(Theme.accent.opacity(0.12), in: .capsule)
         .frame(maxWidth: bar ? (handOff.lastTime ? Theme.Size.box200 : Theme.Size.box120) : .infinity, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
+        // The plain button includes the space after the leading capsule, especially in the form.
+        .contentShape(.rect)
     }
 }
 
