@@ -315,3 +315,121 @@ func TestInteractiveTurnReceiptIsScopedToSubmittingDevice(t *testing.T) {
 		t.Fatalf("owner receipt status %d: %s", w.Code, w.Body)
 	}
 }
+
+func TestInteractiveInboxRestingConversation(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*proto.Session)
+	}{
+		{"resume", nil},
+		{"explicit stop", func(r *proto.Session) { r.TurnErrorKind = proto.TurnErrorStopped }},
+		{"legacy stop", func(r *proto.Session) { r.ReadOnlyReason = "stopped" }},
+		{"read-only reason", func(r *proto.Session) { r.ReadOnlyReason = "read only" }},
+		{"lost read access", func(r *proto.Session) { r.Capabilities = &proto.SessionCapabilities{Send: true} }},
+		{"read-only", func(r *proto.Session) { r.Capabilities = &proto.SessionCapabilities{Read: true} }},
+		{"stopped", func(r *proto.Session) {
+			r.Capabilities = &proto.SessionCapabilities{Read: true, Send: true, StopCause: proto.StopUser}
+		}},
+		{"space", func(r *proto.Session) { r.Space = "health" }},
+		{"other manager", func(r *proto.Session) { r.Assistant = false; r.Cwd = "/example/.persona/assistant-m-abcdef" }},
+		{"archived", func(r *proto.Session) { r.Archived = true }},
+		{"internal", func(r *proto.Session) { r.Origin = OriginInbox }},
+		{"aside", func(r *proto.Session) { r.Origin = OriginAside }},
+		{"missing transcript row", func(r *proto.Session) { r.SessionID = "other" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h, _, it := handoffHub(t)
+			st := useInteractiveLatencyStore(h)
+			to := SessionRef{MachineID: "server", SessionID: "resting"}
+			row := proto.Session{MachineID: to.MachineID, SessionID: to.SessionID, Assistant: true, Agent: "codex",
+				Cwd: "/example/.persona/assistant", State: proto.StateOffline, Status: proto.StatusOffline}
+			h.f.setSessions("server", row)
+			body := rawJSON(map[string]any{"text": "Check the dates", "client_id": handoffClient,
+				"version": inboxVersion(it), "session": to})
+			status, _ := inboxCall(t, h.Service, "POST", "/api/v1/inbox/"+it.ID+"/handoff/queue", string(body))
+			if status != http.StatusAccepted || len(sendOnces(h.f)) != 0 {
+				t.Fatalf("admission status %d, sends %d", status, len(sendOnces(h.f)))
+			}
+			if test.change != nil {
+				test.change(&row)
+				h.f.setSessions("server", row)
+			}
+			run := func() string {
+				t.Helper()
+				turn, err := st.ClaimAssistantTurn(t.Context())
+				if err != nil || turn == nil {
+					t.Fatalf("claim %v: %v", turn, err)
+				}
+				h.Service.runInteractiveTurn(t.Context(), st, *turn)
+				settled, err := st.AssistantTurn(t.Context(), turn.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return settled.State
+			}
+			state := run()
+			if test.change != nil {
+				if n, _ := recordedHandoffCounts(h, it); state != "failed" || len(sendOnces(h.f)) != 0 || n != 0 {
+					t.Fatalf("invalid target: state %s, sends %d, records %d", state, len(sendOnces(h.f)), n)
+				}
+				return
+			}
+			if state != "recording" || run() != "done" {
+				t.Fatalf("handoff state %s", state)
+			}
+			sends := sendOnces(h.f)
+			if n, _ := recordedHandoffCounts(h, it); len(sends) != 1 || sends[0]["session_id"] != to.SessionID ||
+				sends[0]["client_msg_id"] != handoffClient || n != 1 {
+				t.Fatalf("sends %v, records %d", sends, n)
+			}
+		})
+	}
+}
+
+// Check the decorated row and the node row together, including marks cleared from
+// the usual fleet presentation. A missing device must fail before a write.
+func TestInteractiveInboxFleetRechecksConversation(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		change func(*proto.Session)
+	}{
+		{"resting", nil},
+		{"disconnected", func(*proto.Session) {}},
+		{"legacy terminal stop", func(r *proto.Session) {
+			r.ReadOnlyReason = "stopped"
+			r.Capabilities = &proto.SessionCapabilities{Read: true, Terminal: true}
+		}},
+		{"stopped without capabilities", func(r *proto.Session) { r.TurnErrorKind = proto.TurnErrorStopped }},
+		{"interrupted", func(r *proto.Session) { r.Status = proto.StatusInterrupted }},
+		{"user stop", func(r *proto.Session) {
+			r.Capabilities = &proto.SessionCapabilities{Read: true, StopCause: proto.StopUser}
+		}},
+		{"automatic retirement", func(r *proto.Session) {
+			r.Capabilities = &proto.SessionCapabilities{Read: true, Send: true, StopCause: proto.StopIdle}
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			h, _, it := handoffHub(t)
+			d := newFleetDevs()
+			n := d.add("server", "Studio")
+			h.Service.devs = d
+			m, _ := h.Service.fleetMachine("server")
+			row := proto.Session{MachineID: m.ID, SessionID: "project", Cwd: m.assistantCwd(), Agent: "codex", Status: proto.StatusOffline}
+			if test.change != nil {
+				test.change(&row)
+			}
+			d.setSessions(m.ID, []proto.Session{row})
+			h.f.setSessions(m.ID, row)
+			n.away = test.name == "disconnected"
+			in := queuedInboxHandoff{Item: it.ID, Text: "Review", Session: &SessionRef{MachineID: m.ID, SessionID: row.SessionID}}
+			_, err := h.Service.deliverQueuedInboxHandoff(t.Context(), in, handoffClient, "")
+			want := test.name == "resting" || test.name == "interrupted" || test.name == "automatic retirement"
+			if (err == nil) != want {
+				t.Fatalf("send wanted %t, error %v", want, err)
+			}
+			if !want && len(sendOnces(h.f)) > 0 {
+				t.Fatal("blocked conversation received a message")
+			}
+		})
+	}
+}
