@@ -60,8 +60,16 @@ struct InboxHandOffBar: View {
     /// New Agent… (#5933): New Agent's page, prefilled with the item and the ask.
     @State private var newAgent: InboxHandOffModel.NewAgentPrefill?
     @FocusState private var focused: Bool
+    #if os(iOS)
+    @State private var pickingDestination = false
 
-    init(item: InboxItem, draft: (() -> Void)?, draftTitle: String? = nil, showsHandOff: Bool = true) {
+    private func expand() {
+        focused = false
+        pickingDestination = true
+    }
+    #endif
+
+    init(item: InboxItem, draft: (() -> Void)?, draftTitle: String? = nil, showsHandOff: Bool) {
         self.item = item
         self.draft = draft
         if let draftTitle { self.draftTitle = draftTitle }
@@ -183,7 +191,8 @@ struct InboxHandOffBar: View {
     private var bar: some View {
         HStack(spacing: Theme.Space.s) {
             #if os(iOS)
-            InboxTargetButton(handOff: handOff, bar: true, resignKeyboard: { focused = false }, newAgent: openNewAgent)
+            Button(action: expand) { InboxTargetLabel(handOff: handOff, bar: true) }
+                .modifier(InboxDestinationDrawer(handOff: handOff, bar: true, showing: $pickingDestination, newAgent: openNewAgent))
             #else
             targetMenu
             #endif

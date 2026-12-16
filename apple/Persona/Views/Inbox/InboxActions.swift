@@ -304,6 +304,12 @@ struct InboxHandOffSheet: View {
     @State private var handOff: InboxHandOffModel
     #if os(iOS)
     @FocusState private var instructionFocused: Bool
+    @State private var pickingDestination = false
+
+    private func expand() {
+        instructionFocused = false
+        pickingDestination = true
+    }
     #else
     /// Where this item's source went last time (#2121): preselected and marked Last time.
     @State private var lastTarget: InboxHandOffModel.Target?
@@ -367,7 +373,8 @@ struct InboxHandOffSheet: View {
                 }
                 #if os(iOS)
                 Section {
-                    InboxTargetButton(handOff: handOff, bar: false, resignKeyboard: { instructionFocused = false }, newAgent: openNewAgent)
+                    Button(action: expand) { InboxTargetLabel(handOff: handOff, bar: false) }
+                        .modifier(InboxDestinationDrawer(handOff: handOff, bar: false, showing: $pickingDestination, newAgent: openNewAgent))
                 } header: {
                     Text("Hand To")
                 }

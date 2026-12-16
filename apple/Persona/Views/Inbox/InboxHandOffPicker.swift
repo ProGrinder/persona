@@ -1,68 +1,73 @@
 #if os(iOS)
 import SwiftUI
 
-/// The bar and the instructions sheet keep their own drafts and share this destination control.
-struct InboxTargetButton: View {
+/// The existing hand-off field in the detail bar and the instructions form.
+struct InboxTargetLabel: View {
     let handOff: InboxHandOffModel
     let bar: Bool
-    let resignKeyboard: () -> Void
-    let newAgent: () -> Void
-    @State private var showing = false
-    @State private var startAgent = false
-
-    private var title: String {
-        guard handOff.selectionReady else { return String(localized: "Hand To") }
-        return handOff.name(handOff.target)
-    }
 
     var body: some View {
-        Button {
-            resignKeyboard()
-            showing = true
-        } label: {
-            HStack(spacing: Theme.Space.xs) {
-                ThemedIcon(handOff.target.symbol).font(Theme.Font.label)
-                Text(title).lineLimit(1)
-                if handOff.lastTime {
-                    Chip(text: String(localized: "Last time [Inbox Hand-Off]"), look: .tint(Theme.accent), compact: true)
-                        .fixedSize()
-                }
-                ThemedIcon(Theme.Icon.choices).font(Theme.Font.label).foregroundStyle(.secondary)
+        HStack(spacing: Theme.Space.xs) {
+            ThemedIcon(handOff.target.symbol).font(Theme.Font.label)
+            Text(handOff.destinationTitle).lineLimit(1)
+            if handOff.lastTime {
+                Chip(text: String(localized: "Last time [Inbox Hand-Off]"), look: .tint(Theme.accent), compact: true)
+                    .fixedSize()
             }
-            .font(Theme.Font.secondaryStrong)
-            .foregroundStyle(Theme.accent)
-            .padding(.horizontal, Theme.Space.s)
-            .padding(.vertical, Theme.Space.sm)
-            .background(Theme.accent.opacity(0.12), in: .capsule)
-            .frame(maxWidth: bar ? (handOff.lastTime ? Theme.Size.box200 : Theme.Size.box120) : .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
+            ThemedIcon(Theme.Icon.choices).font(Theme.Font.label).foregroundStyle(.secondary)
         }
-        .buttonStyle(.plain)
-        .disabled(handOff.sending || handOff.preparing || handOff.queued != nil)
-        .accessibilityLabel(String(localized: "Hand To"))
-        .accessibilityValue(handOff.lastTime ? String(localized: "\(title), last time") : title)
-        .accessibilityIdentifier("handoff-target")
-        .task { await handOff.restore(bar: bar) }
-        .sheet(isPresented: $showing, onDismiss: {
-            if startAgent {
-                startAgent = false
-                newAgent()
-            }
-        }) {
-            if let route = handOff.route {
-                InboxHandOffPicker(route: route, selection: handOff.selectionReady ? handOff.target : nil) { target, title in
-                    if let target { handOff.choose(target, title: title, bar: bar) }
-                    else { startAgent = true }
-                    showing = false
+        .font(Theme.Font.secondaryStrong)
+        .foregroundStyle(Theme.accent)
+        .padding(.horizontal, Theme.Space.s)
+        .padding(.vertical, Theme.Space.sm)
+        .background(Theme.accent.opacity(0.12), in: .capsule)
+        .frame(maxWidth: bar ? (handOff.lastTime ? Theme.Size.box200 : Theme.Size.box120) : .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// InboxDetailView owns the hand-off placement, including More. Only an existing
+/// field can present this drawer. Opening New Agent waits for the drawer to leave.
+struct InboxDestinationDrawer: ViewModifier {
+    let handOff: InboxHandOffModel
+    let bar: Bool
+    @Binding var showing: Bool
+    let newAgent: () -> Void
+    @State private var startAgent = false
+
+    func body(content: Content) -> some View {
+        content
+            .buttonStyle(.plain)
+            .disabled(handOff.sending || handOff.preparing || handOff.queued != nil)
+            .accessibilityLabel(String(localized: "Hand To"))
+            .accessibilityValue(handOff.lastTime ? String(localized: "\(handOff.destinationTitle), last time") : handOff.destinationTitle)
+            .accessibilityIdentifier("handoff-target")
+            .task { await handOff.restore(bar: bar) }
+            .sheet(isPresented: $showing, onDismiss: {
+                if startAgent {
+                    startAgent = false
+                    newAgent()
                 }
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+            }) {
+                if let route = handOff.route {
+                    InboxHandOffPicker(route: route, selection: handOff.selectionReady ? handOff.target : nil) { target, title in
+                        if let target { handOff.choose(target, title: title, bar: bar) }
+                        else { startAgent = true }
+                        showing = false
+                    }
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                }
             }
-        }
     }
 }
 
 extension InboxHandOffModel {
+    var destinationTitle: String {
+        guard selectionReady else { return String(localized: "Hand To") }
+        return name(target)
+    }
+
     func name(_ target: Target) -> String {
         switch target {
         case .main: String(localized: "Main Chat")
@@ -96,9 +101,15 @@ private struct InboxHandOffPicker: View {
     @State private var first: [InboxDestination] = []
     @State private var loading = true
     @State private var failed = false
-    @State private var retry = 0
+    @State private var attempt = 0
     @State private var loaded: Group?
-    @State private var more = false
+
+    private struct ExpandedGroup: Identifiable {
+        let id: Group
+        let rows: [InboxDestination]
+    }
+
+    @State private var expanded: ExpandedGroup?
     @State private var picked: InboxDestination?
 
     init(route: InboxHandOffRoute, selection: Target?, choose: @escaping (Target?, String?) -> Void) {
@@ -121,22 +132,19 @@ private struct InboxHandOffPicker: View {
                         fixed(.main, String(localized: "Main Chat"))
                         fixed(.newChat, String(localized: "New Chat [Inbox Hand-Off]"))
                     } else {
-                        Button { choose(nil, nil) } label: {
-                            Label("New Agent…", systemImage: Theme.Icon.add).lineLimit(1)
-                        }
-                        .accessibilityIdentifier("handoff-new-agent")
+                        fixed(nil, String(localized: "New Agent…"))
                     }
                     if loading || loaded != group {
                         ProgressView()
                     } else if failed {
-                        Button("Retry") { retry += 1 }
+                        Button("Retry", action: retry)
                     } else {
                         ForEach(first) { row in destination(row) { select(row) } }
                     }
                 }
                 .listStyle(.plain)
                 .safeAreaInset(edge: .bottom) {
-                    Button { more = true } label: {
+                    Button(action: expand) {
                         Label("More…", systemImage: Theme.Icon.search).lineLimit(1)
                             .frame(maxWidth: .infinity).padding(.vertical, Theme.Space.sm)
                     }
@@ -149,29 +157,41 @@ private struct InboxHandOffPicker: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { SheetClose { dismiss() } }
             .task(id: group) { await load() }
-            .id(retry)
-            .fullScreenCover(isPresented: $more, onDismiss: {
+            .id(attempt)
+            .fullScreenCover(item: $expanded, onDismiss: {
                 if let picked { select(picked) }
-            }) {
-                InboxHandOffSearch(route: route, group: group, rows: rows) { row in
+            }) { page in
+                InboxHandOffSearch(route: route, group: page.id, rows: page.rows) { row in
                     destination(row) {
                         picked = row
-                        more = false
+                        expanded = nil
                     }
                 }
             }
         }
     }
 
-    private func fixed(_ target: Target, _ name: String) -> some View {
-        Button { choose(target, nil) } label: {
-            HStack {
-                Label(name, systemImage: target.symbol).lineLimit(1)
-                Spacer()
-                if selection == target { ThemedIcon(Theme.Icon.done) }
-            }
+    private func retry() {
+        loading = true
+        attempt += 1
+    }
+
+    private func expand() {
+        picked = nil
+        expanded = ExpandedGroup(id: group, rows: rows)
+    }
+
+    /// New Agent opens its prefilled form and never becomes the selected destination.
+    private func fixed(_ target: Target?, _ name: String) -> some View {
+        let selected = target != nil && selection == target
+        let id = target.map { "handoff-\($0.stored)" } ?? "handoff-new-agent"
+        return CheckRow(on: selected, title: name, id: id) {
+            choose(target, nil)
+        } content: {
+            Label(name, systemImage: target?.symbol ?? Theme.Icon.add).lineLimit(1)
         }
-        .accessibilityAddTraits(selection == target ? .isSelected : [])
+        .accessibilityLabel(Text(name))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func select(_ row: InboxDestination) {
@@ -180,19 +200,19 @@ private struct InboxHandOffPicker: View {
 
     private func destination(_ row: InboxDestination, action: @escaping () -> Void) -> some View {
         let target: Target = row.agent == nil ? .conversation(row.id) : .agent(row.id)
-        return Button(action: action) {
+        let title = row.title.isEmpty ? String(localized: "Chats") : row.title
+        let label = [title, row.hit?.snippet, row.machine, row.explanation].compactMap { $0 }.joined(separator: ", ")
+        return CheckRow(on: selection == target, title: label, id: "handoff-destination", action: action) {
             HStack(spacing: Theme.Space.s) {
                 ThemedIcon(row.pinned ? Theme.Icon.pinned : target.symbol)
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
-                    Text(row.title.isEmpty ? String(localized: "Chats") : row.title).lineLimit(1)
+                    Text(title).lineLimit(1)
                     if let hit = row.hit { SearchSaidLine(hit: hit) }
                     if let machine = row.machine { Text(machine).font(Theme.Font.caption).foregroundStyle(.secondary).lineLimit(1) }
                 }
                 Spacer()
                 if let reason = row.explanation {
                     Text(reason).font(Theme.Font.caption).lineLimit(1)
-                } else if selection == target {
-                    ThemedIcon(Theme.Icon.done)
                 }
             }
         }
@@ -254,7 +274,7 @@ private struct InboxHandOffSearch<Row: View>: View {
                         .accessibilityIdentifier("handoff-back")
                 }
             }
-            .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always))
+            .pageSearchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: String(localized: "Search"))
             .searchPresentationToolbarBehavior(.avoidHidingContent)
             .accessibilityAction(.escape) { dismiss() }
             .task(id: query) { await search(AssistantChatSearch.trimmed(query)) }
