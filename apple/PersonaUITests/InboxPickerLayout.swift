@@ -17,6 +17,8 @@ extension InboxHandOffPickerTests {
     }
 
     @MainActor private func checkLayout(_ app: XCUIApplication, url: String, look: String?) {
+        let picker = InboxPickerProbe(app: app, run: look ?? "layout")
+        picker.stage("launch")
         let pair = "persona://pair?url=" + url.addingPercentEncoding(withAllowedCharacters: .alphanumerics)! + "&token=mock"
         app.launchArguments += ["-pairURL", pair, "-tab", "mail", "-inbox.kind", "", "-inbox.source", "",
                                 "-openInboxItem", "lark:oc_demo1:100"]
@@ -25,9 +27,10 @@ extension InboxHandOffPickerTests {
         let target = app.buttons["handoff-target"]
         XCTAssertTrue(target.waitForExistence(timeout: 20))
         captureInboxLook(app, look: look, name: "bar")
+        picker.stage("drawer")
         openInboxDrawer(app)
-        let more = app.buttons["handoff-more"]
-        let back = app.buttons["handoff-back"]
+        let more = app.buttons["handoff-more"].firstMatch
+        let back = app.buttons["handoff-back"].firstMatch
         let chats = app.buttons["对话"].firstMatch
         let agents = app.buttons["Agent"].firstMatch
         let screen = app.frame
@@ -37,38 +40,42 @@ extension InboxHandOffPickerTests {
             XCTAssertTrue(more.wait(for: \.isEnabled, toEqual: true, timeout: 10))
             XCTAssertTrue(more.isHittable)
             XCTAssertTrue(chats.isHittable && agents.isHittable)
-            print("Inbox layout screen=\(screen) tabs=\(chats.frame) more=\(more.frame)")
+            let tabs = chats.frame, footer = more.frame
+            print("Inbox layout screen=\(screen) tabs=\(tabs) more=\(footer)")
             // Measure the controls, since SwiftUI does not expose the detent itself to XCTest.
-            XCTAssertGreaterThan(chats.frame.midY, screen.minY + screen.height * 0.4)
-            XCTAssertLessThan(chats.frame.midY, screen.minY + screen.height * 0.7)
-            XCTAssertLessThanOrEqual(more.frame.maxY, screen.maxY)
-            XCTAssertGreaterThan(more.frame.midY, screen.minY + screen.height * 0.8)
+            XCTAssertGreaterThan(tabs.midY, screen.minY + screen.height * 0.4)
+            XCTAssertLessThan(tabs.midY, screen.minY + screen.height * 0.7)
+            XCTAssertLessThanOrEqual(footer.maxY, screen.maxY)
+            XCTAssertGreaterThan(footer.midY, screen.minY + screen.height * 0.8)
         }
 
-        func preview(_ prefix: String, _ names: [String], next: String) {
-            func row(_ name: String) -> XCUIElement {
-                app.buttons.matching(NSPredicate(format: "label CONTAINS %@", prefix + name)).firstMatch
-            }
-            XCTAssertTrue(row(names[0]).waitForExistence(timeout: 10))
-            captureInboxLook(app, look: look, name: prefix == "Topic " ? "chats" : "agents")
-            let rows = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", prefix))
+        func preview(_ group: InboxPickerProbe.Group) {
+            picker.stage(group.rawValue)
+            let names = group.first
+            let first = picker.preview(group.prefix + names[0])
+            XCTAssertTrue(first.waitForExistence(timeout: 10))
+            captureInboxLook(app, look: look, name: group.rawValue)
+            picker.stage("read-preview")
+            var order = picker.order(group, more: false)
             // A lazy List may not create its last cells until the drawer expands.
-            if !row(names[4]).exists || !row(names[4]).isHittable {
-                row(names[0]).swipeUp()
-                XCTAssertTrue(row(names[4]).waitForExistence(timeout: 5))
+            if order.count < names.count {
+                picker.stage("scroll-preview")
+                first.swipeUp()
+                XCTAssertTrue(picker.preview(group.prefix + names[4]).waitForExistence(timeout: 5))
+                order = picker.order(group, more: false)
             }
-            let labels = rows.allElementsBoundByIndex.map { $0.label }
-            print("Inbox preview \(prefix) \(labels)")
-            XCTAssertEqual(labels.count, names.count)
-            for (label, name) in zip(labels, names) { XCTAssertTrue(label.contains(prefix + name)) }
-            more.tap()
-            XCTAssertTrue(back.waitForExistence(timeout: 5))
-            XCTAssertTrue(row(next).waitForExistence(timeout: 5))
-            captureInboxLook(app, look: look, name: prefix == "Topic " ? "more-chats" : "more-agents")
+            print("Inbox preview \(group.prefix) \(order.map { group.prefix + $0 })")
+            XCTAssertEqual(order, names)
+            picker.openMore(group)
+            picker.stage("capture-more")
+            captureInboxLook(app, look: look, name: "more-" + group.rawValue)
             XCTAssertLessThan(back.frame.midY, screen.minY + screen.height * 0.25)
-            for name in names { XCTAssertFalse(row(name).exists) }
+            picker.stage("tap-back")
             back.tap()
-            XCTAssertTrue(row(names[0]).waitForExistence(timeout: 5))
+            XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(first.waitForExistence(timeout: 5))
+            XCTAssertTrue(more.isHittable)
+            picker.stage("returned")
         }
 
         XCTAssertTrue(chats.waitForExistence(timeout: 5))
@@ -78,9 +85,10 @@ extension InboxHandOffPickerTests {
         XCTAssertTrue(app.buttons["handoff-new-agent"].waitForExistence(timeout: 5))
         checkDrawer()
         chats.tap()
-        preview("Topic ", ["7", "6", "1", "2", "3"], next: "4")
+        preview(.chats)
         agents.tap()
-        preview("Worker ", ["15", "14", "01", "02", "03"], next: "04")
+        preview(.agents)
+        picker.stage("done")
     }
 }
 extension XCTestCase {

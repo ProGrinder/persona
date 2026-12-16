@@ -46,10 +46,18 @@ final class InboxHandOffBarTests: XCTestCase {
         var app = open(hub)
         let target = app.buttons["handoff-target"]
         XCTAssertTrue(target.waitForExistence(timeout: 20), "no target capsule:\n\(app.debugDescription)")
-        if target.value as? String != "主对话" {
-            openInboxDrawer(app)
-            inboxChoice(app, "handoff-main", "主对话").tap()
-        }
+        // Starting an Agent also changes the bar preference. Exercise the trip back from
+        // Agents even when this test runs on its own, without resetting the remembered choice.
+        openInboxDrawer(app)
+        let newAgent = app.buttons["handoff-new-agent"]
+        let startedInAgents = newAgent.exists
+        print("Inbox bar initial agents=\(startedInAgents)")
+        if !startedInAgents { app.buttons["Agent"].firstMatch.tap() }
+        XCTAssertTrue(newAgent.waitForExistence(timeout: 3), inboxControls(app))
+        app.buttons["对话"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["handoff-main"].waitForExistence(timeout: 3), inboxControls(app))
+        inboxChoice(app, "handoff-main", "主对话").tap()
+        XCTAssertEqual(target.value as? String, "主对话")
         openInboxDrawer(app, timeout: 3)
         let newChat = inboxChoice(app, "handoff-new", "新对话")
         XCTAssertTrue(inboxChoice(app, "handoff-main", "主对话").isSelected)
@@ -64,6 +72,7 @@ final class InboxHandOffBarTests: XCTestCase {
         XCTAssertTrue(again.waitForExistence(timeout: 20))
         XCTAssertEqual(again.value as? String, "新对话", "the target was not remembered")
         openInboxDrawer(app)
+        XCTAssertTrue(inboxChoice(app, "handoff-new", "新对话").isSelected)
         inboxChoice(app, "handoff-main", "主对话").tap()
         XCTAssertEqual(again.value as? String, "主对话")
     }

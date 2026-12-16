@@ -141,7 +141,7 @@ private struct InboxHandOffPicker: View {
                     } else if failed {
                         Button("Retry", action: retry)
                     } else {
-                        ForEach(first) { row in destination(row) { select(row) } }
+                        ForEach(first) { row in destination(row, id: "handoff-destination") { select(row) } }
                     }
                 }
                 .listStyle(.plain)
@@ -164,7 +164,7 @@ private struct InboxHandOffPicker: View {
                 if let picked { select(picked) }
             }) { page in
                 InboxHandOffSearch(route: route, group: page.id, rows: page.rows) { row in
-                    destination(row) {
+                    destination(row, id: "handoff-result") {
                         picked = row
                         expanded = nil
                     }
@@ -200,11 +200,11 @@ private struct InboxHandOffPicker: View {
         choose(row.agent == nil ? .conversation(row.id) : .agent(row.id), row.title.isEmpty ? nil : row.title)
     }
 
-    private func destination(_ row: InboxDestination, action: @escaping () -> Void) -> some View {
+    private func destination(_ row: InboxDestination, id: String, action: @escaping () -> Void) -> some View {
         let target: Target = row.agent == nil ? .conversation(row.id) : .agent(row.id)
         let title = row.title.isEmpty ? String(localized: "Chats") : row.title
         let label = [title, row.hit?.snippet, row.machine, row.explanation].compactMap { $0 }.joined(separator: ", ")
-        return CheckRow(on: selection == target, title: label, id: "handoff-destination", action: action) {
+        return CheckRow(on: selection == target, title: label, id: id, action: action) {
             HStack(spacing: Theme.Space.s) {
                 ThemedIcon(row.pinned ? Theme.Icon.pinned : target.symbol)
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
