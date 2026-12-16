@@ -190,9 +190,10 @@ func TestInboxConversationOffersBelongToTheItemsManager(t *testing.T) {
 	if err := owner.Service.guestSet(t.Context(), "server", "guest", []string{"example"}); err != nil {
 		t.Fatal(err)
 	}
+	const legacyStoppedReason = "Agent 已停止：对话和终端可以看"
 	rows := inboxoffertest.ConversationRows(func(id string, minutes int) proto.Session {
 		return conversation(owner, id, minutes)
-	}, conversation(other, "different-manager-directory", 21))
+	}, conversation(other, "different-manager-directory", 21), legacyStoppedReason)
 	owner.Service.devs.(*fleetDevs).setSessions("server", rows)
 	owner.Service.devs.(*fleetDevs).setSessions("laptop", []proto.Session{conversation(owner, "unreachable", 30)})
 	other.Service.devs.(*fleetDevs).setSessions("server", []proto.Session{conversation(other, "other-conversation", 10)})

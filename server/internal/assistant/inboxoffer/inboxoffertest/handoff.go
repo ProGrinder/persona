@@ -68,7 +68,7 @@ func CheckItemPage(t *testing.T, h http.Handler, itemID, roleHeader, roleExtensi
 	}
 }
 
-func ConversationRows(conversation func(string, int) proto.Session, foreign proto.Session) []proto.Session {
+func ConversationRows(conversation func(string, int) proto.Session, foreign proto.Session, legacyStoppedReason string) []proto.Session {
 	deleted, closed := conversation("deleted", 14), conversation("closed", 13)
 	deleted.SetDeleted(true)
 	closed.Status = proto.StatusOffline
@@ -80,7 +80,7 @@ func ConversationRows(conversation func(string, int) proto.Session, foreign prot
 	guest.SessionID = "guest"
 	guest.ReadOnlyReason = "stopped"
 	legacy, silent, unknown, idle, interrupted := closed, closed, closed, closed, closed
-	legacy.SessionID, legacy.ReadOnlyReason, legacy.Capabilities = "legacy", "Agent 已停止：对话和终端可以看", &proto.SessionCapabilities{Read: true, Terminal: true}
+	legacy.SessionID, legacy.ReadOnlyReason, legacy.Capabilities = "legacy", legacyStoppedReason, &proto.SessionCapabilities{Read: true, Terminal: true}
 	silent.SessionID, silent.TurnErrorKind, silent.ReadOnlyReason = "silent", proto.TurnErrorStopped, "read-only"
 	unknown.SessionID, unknown.Capabilities = "no-access", &proto.SessionCapabilities{}
 	sendOnly := closed
