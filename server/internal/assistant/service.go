@@ -25,8 +25,10 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/autopull"
 	"github.com/nwverse/persona/server/internal/assistant/bgjob"
 	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
+	"github.com/nwverse/persona/server/internal/assistant/cardburst"
 	"github.com/nwverse/persona/server/internal/assistant/clubagentread"
 	"github.com/nwverse/persona/server/internal/assistant/commandgate"
+	"github.com/nwverse/persona/server/internal/assistant/convorganize"
 	"github.com/nwverse/persona/server/internal/assistant/convproject"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
@@ -48,9 +50,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/modruntime"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
+	"github.com/nwverse/persona/server/internal/assistant/outboundcomposeadapt"
 	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistant/ownerwords/source"
+	"github.com/nwverse/persona/server/internal/assistant/phonetools"
 	"github.com/nwverse/persona/server/internal/assistant/promisecheck"
 	"github.com/nwverse/persona/server/internal/assistant/promisecheck/promisecheckadapt"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
@@ -267,9 +271,10 @@ type Service struct {
 	todoCategoriesComponent atomic.Pointer[categories.Component]
 	// Background components are shared by their loops, routes and recovery, including on a zero-value Service.
 	backgroundComponents struct {
-		briefing    *briefingadapt.Runner
-		schedule    atomic.Pointer[schedule.Component]
-		memoryDream atomic.Pointer[memorydream.Component]
+		briefing        *briefingadapt.Runner
+		schedule        atomic.Pointer[schedule.Component]
+		memoryDream     atomic.Pointer[memorydream.Component]
+		outboundCompose atomic.Pointer[outboundcomposeadapt.Component]
 	}
 	// refs is the provider extensions' values for launcher keys that are references (launcher_secrets.go); nil: none.
 	refs models.LauncherSecrets
@@ -400,7 +405,7 @@ type Service struct {
 
 	titles           titleBook                     // titles.go
 	extEvents        extEventBook                  // extension_event.go
-	phoneKept        keptPhoneTools                // fleet_tools.go: the phone's tools as the hub last listed them
+	phoneKept        phonetools.Cache              // fleet_tools.go: the phone's tools as the hub last listed them
 	agentNames       agentNamingRef                // agentnaming_wire.go: the naming component, made at its first use
 	taskActivity     taskActivityBook              // task_close_activity.go: owner input/view activity, not read receipts
 	taskCloseStops   taskCloseStopBook             // tasks_close_stops.go: stopped Agents of completed tasks
@@ -510,8 +515,7 @@ type Service struct {
 	approvals          approvalBook                 // approval_clarify.go: clarified prepared approvals and their result delivery
 	cards              cardLedger                   // card_layers.go: the cards pushed to the owner, counted by day, source and which of the six kinds
 	cardAsks           sync.Map                     // card_layers.go: the source of each card ask has up (interaction id → source)
-	ownerQuestionMu    sync.Mutex                   // fleet_ix.go: ownerQuestionRings
-	ownerQuestionRings map[string]ownerQuestionRing // machine+"\x00"+session → the owner question already pushed
+	ownerQuestions     *cardburst.OwnerQuestionGate // fleet_ix.go: one push per owner question
 	live               contextState                 // context.go
 	rulebooksComponent rulebooksRef                 // rulebooks_wire.go: the managed rulebooks (internal/assistant/rulebooks)
 	todos              todoBook                     // todos.go
@@ -632,6 +636,14 @@ func New(o Options) *Service {
 		decisionScratchRoot: o.DecisionScratchRoot,
 		machineHandoffWake:  make(chan struct{}, 1), a2aWake: make(chan struct{}, 1), a2aLogicalWrites: make(chan struct{}, 4),
 		devicesList: devicelist.New[devicesListReply](time.Now)}
+	s.ownerQuestions = cardburst.NewOwnerQuestionGate(time.Now, func(ix proto.Interaction) bool {
+		return s.inputCardSource(ix, false) == cardOwnerTurnQuestion
+	}, func(id string) bool {
+		s.fleet.mu.Lock()
+		defer s.fleet.mu.Unlock()
+		_, pending := s.fleet.interactions[id]
+		return pending
+	})
 	s.knowledge = newKnowledge(s, o.KB) // the knowledge base (knowledge_wire.go); it opens when first needed
 	s.relays.now = o.RelayNow
 	if o.SpeakerTurnsImport {
@@ -662,6 +674,7 @@ func New(o Options) *Service {
 	s.models().SetModelsSecret(secretkey.NewWithFallback(o.SecretKey))
 	s.archiveRoutes()
 	convtags.Routes(s.handle, s.tagEditor())
+	convorganize.Routes(s.handle, tagsHost{s, s})
 	convproject.Routes(s.handle, &s.archived.projects, convProjectHost{s})
 	s.topics().Routes()
 	s.conversationDeleteRoutes()
@@ -899,8 +912,11 @@ func (s *Service) owner(ctx context.Context) string {
 	return "用户"
 }
 
-// hello is the hub's answer to manager.hello (Hub.Hello); an error leaves it empty.
+// hello is the hub's answer to manager.hello (Hub.Hello); an error or nil hub leaves it empty.
 func (s *Service) hello(ctx context.Context) Hello {
+	if s.hub == nil {
+		return Hello{}
+	}
 	h, err := s.hub.Hello(ctx)
 	if err != nil {
 		s.logf("assistant: hello: %v", err)
@@ -959,13 +975,13 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 	}
 	taken := false // the node took this send (or may have): a direction's notes block it carried counts as given
 	if p, ok := params.(map[string]any); ok && (method == DeviceAssistantSend || method == DeviceAssistantWarm || sessionSend ||
-		method == assistantwire.DeviceAssistantAnswerAgain) {
+		method == assistantwire.DeviceAssistantAnswerAgain || method == assistantwire.DeviceAssistantResumeTurn) {
 		id, _ := p["session_id"].(string)
 		if id != "" {
 			if _, trusted := p["model_source"].(modelhttp.Source); !trusted {
 				p["model_source"] = s.conversationModelSource(ctx, device, id)
 			}
-			if method == DeviceAssistantSend || method == assistantwire.DeviceAssistantAnswerAgain {
+			if method == DeviceAssistantSend || method == assistantwire.DeviceAssistantAnswerAgain || method == assistantwire.DeviceAssistantResumeTurn {
 				s.putConversationCategories(ctx, device, id, p)
 			}
 		} else if method == DeviceAssistantWarm {
@@ -982,7 +998,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 		if err := s.putSupervisionInstructions(pctx, device, id, p); err != nil {
 			return beforeNodeWrite(method, err)
 		}
-		if method == DeviceAssistantSend || sessionSend {
+		if method == DeviceAssistantSend || sessionSend || method == assistantwire.DeviceAssistantResumeTurn {
 			// Initial assistant.send starts do not pass through SendParams, and Inbox continuations use session.send.
 			// The hub forwards session.send_once to the same node entry, so attest it here before that forwarding too.
 			// Attest the explicit ordinary/unknown decision on every manager-owned node send.

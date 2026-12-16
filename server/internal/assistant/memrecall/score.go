@@ -4,6 +4,8 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+
+	"github.com/nwverse/persona/server/internal/assistant/memorycontrols"
 )
 
 // MatchTier discrete levels rank recall relevance ahead of static entry Rank.
@@ -24,19 +26,7 @@ const EnvRecallSNR = "PERSONA_MEMRECALL_SNR"
 // recall selector ("1", "true", "on", "yes", case-insensitive). Passing nil or an
 // unset/unrecognized value returns false so legacy recall remains the default.
 func RecallSNREnabled(getenv func(string) string) bool {
-	return recallEnvEnabled(getenv, EnvRecallSNR)
-}
-
-func recallEnvEnabled(getenv func(string) string, key string) bool {
-	if getenv == nil {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(getenv(key))) {
-	case "1", "true", "on", "yes":
-		return true
-	default:
-		return false
-	}
+	return getenv != nil && memorycontrols.RecallSwitchOn(getenv(EnvRecallSNR))
 }
 
 // shortFunctionWords excludes high-frequency function words from being treated as
@@ -97,7 +87,12 @@ func ScoreEntryDetail(text, facet string, tags, categories, terms []string) (mat
 }
 
 func (e RecallEntry) score(terms []string) (int, int, int, bool) {
-	return scoreWithOrigin(e.MatchText(), e.facet, e.tags, e.categories, terms, e.origin)
+	hits, subjects, exact, strong := scoreWithOrigin(e.MatchText(), e.facet, e.tags, e.categories, terms, e.origin)
+	if e.sceneMatched && hits == 0 && len(terms) > 0 {
+		// A semantic hit contributes relevance, never a fabricated subject.
+		return 1, 0, 0, true
+	}
+	return hits, subjects, exact, strong
 }
 
 func scoreWithOrigin(text, facet string, tags, categories, terms []string, origin string) (matched, subjectHits, exactSubjectHits int, discriminativeHit bool) {
