@@ -102,40 +102,12 @@ func (s *Service) deliverQueuedInboxHandoff(ctx context.Context, in queuedInboxH
 	}
 	to := *in.Session
 	sess, ok := s.session(ctx, to.MachineID, to.SessionID)
-	cfg := s.settings(ctx)
-	archived, archiveKnown := s.archivedSet()
-	_, filed := archived[to.SessionID]
-	background := s.backgroundMatcher(ctx, to.MachineID)
-	// A target can lose its send capability or be stopped after the picker was opened.
-	if s.devs != nil {
-		d, found := s.devs.Summary(to.MachineID)
-		if !found || !d.Online || !d.Reachable {
-			return interactiveTurnResult{}, badRequest(i18n.Err("http-status.not_found"))
-		}
-		// session.get only copies the unified state. Re-read the row with the
-		// manager's origin, archive, deletion and stopped-turn marks applied.
-		if ok {
-			sess, ok = s.decoratedSession(d.ID, to.SessionID)
-		}
-	} else {
-		sess.Assistant = s.isAssistantRow(sess)
-	}
-	if !ok || !sess.Assistant || !archiveKnown ||
-		to.SessionID == cfg.Main || to.SessionID == cfg.BackgroundSupervisor || background.matches(&sess) || spaceOf(sess) != "" ||
-		s.isInboxModelCall(ctx, to.MachineID, to.SessionID, sess.Origin) {
+	if !ok {
 		return interactiveTurnResult{}, badRequest(i18n.Err("http-status.not_found"))
 	}
-	if send, reason := s.inboxConversationStatus(ctx, sess, filed); !send {
-		switch reason {
-		case "archived":
-			return interactiveTurnResult{}, badRequest(i18n.Err("assistant-inbox_handoff.archived"))
-		case "stopped":
-			return interactiveTurnResult{}, badRequest(i18n.Err("assistant-inbox_handoff.stopped"))
-		case "read_only":
-			return interactiveTurnResult{}, badRequest(i18n.Err("assistant-inbox_handoff.read_only"))
-		default:
-			return interactiveTurnResult{}, badRequest(i18n.Err("http-status.not_found"))
-		}
+	sess, err = s.handoffView(ctx, s.settings(ctx)).Destination(ctx, to, sess, s.decoratedSession, s.isAssistantRow)
+	if err != nil {
+		return interactiveTurnResult{}, badRequest(err)
 	}
 	ctx = context.WithValue(ctx, appStartTimingKey{}, true)
 	err = s.sendHandoffTo(ctx, to, in.Text, id)
